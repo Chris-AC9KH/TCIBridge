@@ -589,7 +589,10 @@ class TCIBridgeServer:
             self.audio_clients.discard(ws)
             if self.tx_owner == ws:
                 self.tx_owner = None
-            if not self.clients and self.state.tx:
+                if self.state.tx:
+                    await self.rig.set_ptt(False)
+                    await self.broadcast_text("trx:0,false;")
+            elif not self.clients and self.state.tx:
                 await self.rig.set_ptt(False)
 
     async def rig_poll_loop(self):
@@ -688,6 +691,17 @@ class TCIBridgeServer:
             rx_q: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=16)
             tx_res = np.zeros((0, 2), dtype=np.float32)
 
+            def _enqueue_rx(blk: np.ndarray):
+                if rx_q.full():
+                    try:
+                        rx_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    rx_q.put_nowait(blk)
+                except asyncio.QueueFull:
+                    pass
+
             def cb(indata, outdata, frames, _t, _st):
                 nonlocal tx_res
                 while len(tx_res) < frames:
@@ -699,10 +713,7 @@ class TCIBridgeServer:
                     outdata[:], tx_res = tx_res[:frames], tx_res[frames:]
                 else:
                     outdata.fill(0.0)
-                try:
-                    loop.call_soon_threadsafe(rx_q.put_nowait, indata.copy())
-                except asyncio.QueueFull:
-                    pass
+                loop.call_soon_threadsafe(_enqueue_rx, indata.copy())
 
             kw = dict(samplerate=sr, blocksize=blocksize, channels=2, dtype="float32", callback=cb)
             if active_dev is not None:
@@ -736,11 +747,17 @@ class TCIBridgeServer:
                         pcm = (np.clip(blk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes() if is_i16 else blk.astype("<f4").tobytes()
                         hdr = struct.pack(TCI_HEADER_FMT, 0, sr, fmt, 0, 0, nsamp, STREAM_RX_AUDIO, 2, self.rx_cnt, 0, 0, 0, 0, 0, 0, 0)
                         self.rx_cnt = (self.rx_cnt + 1) & 0xFFFFFFFF
-                        await asyncio.gather(*(c.send(hdr + pcm) for c in list(self.audio_clients)), return_exceptions=True)
+                        async def _safe_send(client, data):
+                            try:
+                                await asyncio.wait_for(client.send(data), timeout=0.15)
+                            except Exception:
+                                self.audio_clients.discard(client)
+
+                        await asyncio.gather(*(_safe_send(c, hdr + pcm) for c in list(self.audio_clients)))
                         if self.state.tx and self.tx_owner:
                             chdr = struct.pack(TCI_HEADER_FMT, 0, sr, fmt, 0, 0, nsamp, STREAM_TX_CHRONO, 2, self.tx_cnt, 0, 0, 0, 0, 0, 0, 0)
                             self.tx_cnt = (self.tx_cnt + 1) & 0xFFFFFFFF
-                            await asyncio.gather(self.tx_owner.send(chdr), return_exceptions=True)
+                            await _safe_send(self.tx_owner, chdr)
             except Exception as e:
                 msg = f"Audio paused ({e}); retrying..."
                 if self._last_audio_err != msg: log.warning(msg); self._last_audio_err = msg
