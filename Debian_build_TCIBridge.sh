@@ -27,27 +27,42 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION="1.0.3"
 ARCH="$(dpkg --print-architecture)"
 PKG_NAME="tcibridge"
-BUILD_DIR="dist_deb/${PKG_NAME}_${VERSION}_${ARCH}"
+CMAKE_BUILD_DIR="${SCRIPT_DIR}/build-deb"
+BUILD_DIR="${SCRIPT_DIR}/dist_deb/${PKG_NAME}_${VERSION}_${ARCH}"
 
-rm -rf dist_deb
+if [[ ! -f "${SCRIPT_DIR}/CMakeLists.txt" ]]; then
+    echo "Error: ${SCRIPT_DIR}/CMakeLists.txt not found." >&2
+    exit 1
+fi
+
+VERSION="$(sed -nE 's/^project\(tci-bridge[[:space:]]+VERSION[[:space:]]+([^[:space:]]+).*/\1/p' "${SCRIPT_DIR}/CMakeLists.txt")"
+[[ -n "${VERSION}" ]] || { echo "Error: Could not parse version from CMakeLists.txt" >&2; exit 1; }
+
+echo "==> Building C++ tci-bridge (${ARCH}, Release)..."
+cmake -S "${SCRIPT_DIR}" -B "${CMAKE_BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
+cmake --build "${CMAKE_BUILD_DIR}" -j"$(nproc)"
+strip "${CMAKE_BUILD_DIR}/tci-bridge" || true
+
+rm -rf "${SCRIPT_DIR}/dist_deb"
 mkdir -p "${BUILD_DIR}/DEBIAN"
-mkdir -p "${BUILD_DIR}/opt/tcibridge"
+mkdir -p "${BUILD_DIR}/usr/bin"
 mkdir -p "${BUILD_DIR}/lib/systemd/system"
 
-cp TCI-bridge.py "${BUILD_DIR}/opt/tcibridge/TCI-bridge.py"
-chmod 0755 "${BUILD_DIR}/opt/tcibridge/TCI-bridge.py"
+cp "${CMAKE_BUILD_DIR}/tci-bridge" "${BUILD_DIR}/usr/bin/tci-bridge"
+chmod 0755 "${BUILD_DIR}/usr/bin/tci-bridge"
 
 cat << CONTROL > "${BUILD_DIR}/DEBIAN/control"
 Package: tcibridge
-Version: 1.0.3
+Version: ${VERSION}
 Section: hamradio
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Chris Olson
-Depends: python3, python3-venv, python3-numpy, python3-serial, python3-websockets, libhamlib-utils, libportaudio2, alsa-utils, avahi-utils
+Depends: libc6, libstdc++6, libhamlib-utils, alsa-utils, avahi-utils
 Description: Hamlib USB Audio to TCI 2.1 Network Bridge
  Exposes any Hamlib-supported transceiver and USB audio interface as a
  TCI 2.1 server over the local network with Bonjour/mDNS discovery
@@ -64,16 +79,12 @@ Wants=network-online.target avahi-daemon.service
 Type=simple
 User=tcibridge
 Group=tcibridge
-WorkingDirectory=/opt/tcibridge
+WorkingDirectory=/var/lib/tcibridge
 Environment=HOME=/var/lib/tcibridge
-Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=PULSE_CLIENTCONFIG=/dev/null
 LogRateLimitIntervalSec=60s
 LogRateLimitBurst=15
-Environment=PULSE_SERVER=none
-Environment=JACK_NO_START_SERVER=1
 ExecStartPre=-/usr/bin/pkill -u tcibridge -x rigctld
-ExecStart=/opt/tcibridge/venv/bin/python /opt/tcibridge/TCI-bridge.py --host 0.0.0.0 --port 50001
+ExecStart=/usr/bin/tci-bridge --host 0.0.0.0 --port 50001 --web-port 58080
 Restart=always
 RestartSec=3
 TimeoutStopSec=5
@@ -90,6 +101,7 @@ if ! id -u tcibridge >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/tcibridge --create-home --shell /usr/sbin/nologin tcibridge
 fi
 usermod -aG dialout,audio tcibridge
+
 cat << 'ASOUNDRC' > /var/lib/tcibridge/.asoundrc
 pcm.!default {
     type plug
@@ -100,18 +112,14 @@ ctl.!default {
     card 0
 }
 ASOUNDRC
-chown -R tcibridge:tcibridge /var/lib/tcibridge /opt/tcibridge
-
-if [ ! -d /opt/tcibridge/venv ]; then
-    python3 -m venv --system-site-packages /opt/tcibridge/venv
-fi
-/opt/tcibridge/venv/bin/pip install --no-cache-dir --upgrade sounddevice
+chown -R tcibridge:tcibridge /var/lib/tcibridge
 
 CODEC_CARD=$(awk '/USB Audio CODEC/ {print $1; exit}' /proc/asound/cards 2>/dev/null || true)
 if [ -n "$CODEC_CARD" ]; then
     amixer -c "$CODEC_CARD" sset PCM 100% unmute >/dev/null 2>&1 || true
     alsactl store "$CODEC_CARD" >/dev/null 2>&1 || true
 fi
+
 systemctl daemon-reload
 systemctl enable tcibridge.service
 systemctl restart tcibridge.service

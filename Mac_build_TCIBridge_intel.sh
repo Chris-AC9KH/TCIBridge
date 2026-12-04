@@ -31,10 +31,9 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 SCRIPT_DIR="${0:A:h}"
 APP_NAME="TCIBridge.app"
 APP_DIR="$SCRIPT_DIR/$APP_NAME"
-PY_SRC="$SCRIPT_DIR/TCI-bridge.py"
+BUILD_DIR="$SCRIPT_DIR/build-macos-x86_64"
 BUNDLE_ID="com.chris-ac9kh.TCIBridge"
 
-# Set your Developer ID Application identity & notarytool keychain profile here (or override via env vars)
 DEV_ID="${DEV_ID:-$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/{print $2; exit}')}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-notarytool-profile}"
 
@@ -44,7 +43,7 @@ for arg in "$@"; do
         --release|-r) RELEASE_BUILD=true ;;
         --dev|-d) RELEASE_BUILD=false ;;
         --help|-h)
-            echo "Usage: ./Mac_build_TCIBridge.sh [--release|--dev]"
+            echo "Usage: ./Mac_build_TCIBridge_intel.sh [--release|--dev]"
             echo "  Env vars: DEV_ID='Developer ID Application: ...' NOTARY_PROFILE='notarytool-profile'"
             exit 0
             ;;
@@ -60,36 +59,41 @@ if [[ -z "$RELEASE_BUILD" ]]; then
     fi
 fi
 
-if [[ ! -f "$PY_SRC" ]]; then
-    echo "Error: $PY_SRC not found." >&2
+if [[ ! -f "$SCRIPT_DIR/CMakeLists.txt" ]]; then
+    echo "Error: $SCRIPT_DIR/CMakeLists.txt not found." >&2
     exit 1
 fi
+
+VERSION="$(sed -nE 's/^project\(tci-bridge[[:space:]]+VERSION[[:space:]]+([^[:space:]]+).*/\1/p' "$SCRIPT_DIR/CMakeLists.txt")"
+[[ -n "$VERSION" ]] || { echo "Error: Could not parse version from CMakeLists.txt" >&2; exit 1; }
 
 if [[ -z "$DEV_ID" ]]; then
     echo "Error: No 'Developer ID Application' certificate found in keychain." >&2
     exit 1
 fi
 
-echo "==> Building $APP_NAME (Release/Notarize: $RELEASE_BUILD)"
+echo "==> Building C++ tci-bridge v${VERSION} (x86_64, Release)..."
+cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+cmake --build "$BUILD_DIR" -j
+
+echo "==> Packaging $APP_NAME (Release/Notarize: $RELEASE_BUILD)"
 echo "==> Signing Identity: $DEV_ID"
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
-mkdir -p "$APP_DIR/Contents/Resources"
+mkdir -p "$APP_DIR/Contents/Resources/hamlib/lib"
 
-cp "$PY_SRC" "$APP_DIR/Contents/Resources/TCI-bridge.py"
+cp "$BUILD_DIR/tci-bridge" "$APP_DIR/Contents/MacOS/tci-bridge-bin"
+chmod +x "$APP_DIR/Contents/MacOS/tci-bridge-bin"
+
 [[ -f "$SCRIPT_DIR/LICENSE" ]] && cp "$SCRIPT_DIR/LICENSE" "$APP_DIR/Contents/Resources/LICENSE.txt"
 [[ -f "$SCRIPT_DIR/THIRD-PARTY-LICENSES.txt" ]] && cp "$SCRIPT_DIR/THIRD-PARTY-LICENSES.txt" "$APP_DIR/Contents/Resources/THIRD-PARTY-LICENSES.txt"
-mkdir -p "$APP_DIR/Contents/Resources/hamlib/lib"
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
-
-dest="$APP_DIR/Contents/Resources/python"
-uv python install --no-bin "cpython-3.12-macos-x86_64" --install-dir "$TMP_DIR/uv-x86_64"
-cp -RL "$(find "$TMP_DIR/uv-x86_64" -maxdepth 1 -name "cpython-*" | head -n 1)" "$dest"
-uv pip install --system --break-system-packages --python "$dest/bin/python3" --python-platform "x86_64-apple-darwin" --only-binary=:all: --no-cache numpy pyserial sounddevice websockets
-rm -rf "$dest/include" "$dest/share" "$dest/lib/python3.12/test"
-find "$dest" -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
 HDEST="$APP_DIR/Contents/Resources/hamlib"
 for pkg in hamlib libusb libusb-compat libtool; do
@@ -113,7 +117,7 @@ for f in "$HDEST/rigctld" "$HDEST/rigctl" "$HDEST"/lib/*.dylib; do
     done
 done
 
-cat << 'PLIST' > "$APP_DIR/Contents/Info.plist"
+cat << PLIST > "$APP_DIR/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
 <plist version="1.0">
@@ -131,7 +135,7 @@ cat << 'PLIST' > "$APP_DIR/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.3</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -143,7 +147,6 @@ cat << 'PLIST' > "$APP_DIR/Contents/Info.plist"
 </dict>
 </plist>
 PLIST
-
 
 swift - "$TMP_DIR/icon.png" << 'SWIFT_ICON'
 import AppKit
@@ -194,7 +197,7 @@ iconutil -c icns "$TMP_DIR/AppIcon.iconset" -o "$APP_DIR/Contents/Resources/AppI
 cat << 'SWIFT_MAIN' > "$TMP_DIR/Launcher.swift"
 import Cocoa
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var pythonProcess: Process?
+    var bridgeProcess: Process?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
@@ -203,11 +206,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Quit TCI Bridge", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         NSApp.mainMenu = mainMenu
-        guard let scriptPath = Bundle.main.path(forResource: "TCI-bridge", ofType: "py"),
-              let resPath = Bundle.main.resourcePath else {
+
+        guard let execURL = Bundle.main.executableURL else {
             NSApp.terminate(nil); return
         }
-        let bundledPy = URL(fileURLWithPath: resPath).appendingPathComponent("python/bin/python3")
+        let binURL = execURL.deletingLastPathComponent().appendingPathComponent("tci-bridge-bin")
         let logDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TCIBridge")
         try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         let logURL = logDir.appendingPathComponent("tci-bridge.log")
@@ -215,16 +218,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
         }
         let proc = Process()
-        proc.executableURL = bundledPy
-        proc.arguments = ["-s", scriptPath, "--host", "0.0.0.0", "--port", "50001"]
+        proc.executableURL = binURL
+        proc.arguments = ["--host", "0.0.0.0", "--port", "50001", "--web-port", "58080"]
         if let h = try? FileHandle(forWritingTo: logURL) {
             h.seekToEndOfFile(); proc.standardOutput = h; proc.standardError = h
         }
         proc.terminationHandler = { _ in DispatchQueue.main.async { NSApp.terminate(nil) } }
-        do { try proc.run(); self.pythonProcess = proc } catch { NSApp.terminate(nil) }
+        do { try proc.run(); self.bridgeProcess = proc } catch { NSApp.terminate(nil) }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let p = pythonProcess, p.isRunning { p.terminate() }
+        if let p = bridgeProcess, p.isRunning { p.terminate() }
         return .terminateNow
     }
 }
@@ -244,21 +247,18 @@ cat << 'ENT' > "$TMP_DIR/entitlements.plist"
 <dict>
     <key>com.apple.security.device.audio-input</key>
     <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
 </dict>
 </plist>
 ENT
 
-# Sign inside-out (never --deep): binary first with hardened runtime + audio-input entitlement, then bundle
+# Sign inside-out (never --deep)
 find "$APP_DIR/Contents/Resources" -type f ! -lname '*' | while read -r bin; do
     if file -b "$bin" | grep -q "Mach-O"; then
         chmod u+w "$bin"
         codesign --force --options runtime --timestamp --entitlements "$TMP_DIR/entitlements.plist" --sign "$DEV_ID" "$bin"
     fi
 done
+codesign --force --options runtime --timestamp --entitlements "$TMP_DIR/entitlements.plist" --sign "$DEV_ID" "$APP_DIR/Contents/MacOS/tci-bridge-bin"
 codesign --force --options runtime --timestamp --entitlements "$TMP_DIR/entitlements.plist" --sign "$DEV_ID" "$APP_DIR/Contents/MacOS/TCIBridge"
 codesign --force --options runtime --timestamp --entitlements "$TMP_DIR/entitlements.plist" --sign "$DEV_ID" "$APP_DIR"
 codesign --verify --strict --verbose=2 "$APP_DIR"
@@ -269,7 +269,6 @@ if [[ "$RELEASE_BUILD" == true ]]; then
         exit 1
     fi
 
-    # 1. Zip, notarize, and staple the .app bundle first
     ZIP_PATH="$SCRIPT_DIR/TCIBridge-macOS.zip"
     rm -f "$ZIP_PATH"
     ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
@@ -279,12 +278,10 @@ if [[ "$RELEASE_BUILD" == true ]]; then
     xcrun stapler staple "$APP_DIR"
     spctl --assess --type execute --verbose=2 "$APP_DIR"
     rm -f "$ZIP_PATH"
-    
+
     printf "review results then press Enter"
     read dummy </dev/tty
 
-    # 2. Create and sign the .dmg containing the notarized/stapled .app
-    VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
     RAW_DMG="$SCRIPT_DIR/TCI Bridge ${VERSION}.dmg"
     FINAL_DMG="$SCRIPT_DIR/TCIBridge-${VERSION}-macOS-intel.dmg"
     rm -f "$RAW_DMG" "$FINAL_DMG"
@@ -301,7 +298,6 @@ if [[ "$RELEASE_BUILD" == true ]]; then
         mv "$RAW_DMG" "$FINAL_DMG"
     fi
 
-    # 3. Notarize and staple the .dmg itself
     echo "==> Submitting $FINAL_DMG for Apple notarization (profile: $NOTARY_PROFILE)..."
     xcrun notarytool submit "$FINAL_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$FINAL_DMG"
