@@ -1,11 +1,28 @@
-#include "log.hpp"
+#include "include/log.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
 #include <mutex>
 
+namespace {
+std::atomic<LogLevel> g_min_level{LogLevel::Info};
+}  // namespace
+
+void tci_set_log_level(LogLevel min_level) {
+    g_min_level.store(min_level, std::memory_order_relaxed);
+}
+
+LogLevel tci_get_log_level() {
+    return g_min_level.load(std::memory_order_relaxed);
+}
+
 void tci_log(LogLevel level, const char* fmt, ...) {
+    if (level < g_min_level.load(std::memory_order_relaxed)) {
+        return;
+    }
+
     char buf[2048];
     va_list ap;
     va_start(ap, fmt);
@@ -17,7 +34,14 @@ void tci_log(LogLevel level, const char* fmt, ...) {
     for (char* p = buf; *p; ++p)
         if (static_cast<unsigned char>(*p) < 0x20) *p = ' ';
 
-    const char* name = level == LogLevel::Info ? "INFO" : level == LogLevel::Warn ? "WARNING" : "ERROR";
+    const char* name = "INFO";
+    switch (level) {
+        case LogLevel::Debug: name = "DEBUG";   break;
+        case LogLevel::Info:  name = "INFO";    break;
+        case LogLevel::Warn:  name = "WARNING"; break;
+        case LogLevel::Error: name = "ERROR";   break;
+    }
+
     std::time_t t = std::time(nullptr);
     std::tm tmv;
     localtime_r(&t, &tmv);

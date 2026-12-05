@@ -1,4 +1,4 @@
-#include "audio.hpp"
+#include "include/audio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -7,10 +7,10 @@
 #include <cstring>
 #include <regex>
 
-#include "log.hpp"
-#include "platform.hpp"
-#include "process.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/platform.h"
+#include "include/process.h"
+#include "include/util.h"
 
 #if defined(__APPLE__)
 #include <AudioUnit/AudioUnit.h>
@@ -524,7 +524,7 @@ void kill_child(pid_t& pid, int& fd) {
 }  // namespace
 
 void AudioBridge::worker_main() {
-    std::string last_err;
+    bool audio_running = false;
     while (!quit_) {
         BridgeConfig cfg;
         {
@@ -557,8 +557,10 @@ void AudioBridge::worker_main() {
             continue;
         }
 
-        last_err.clear();
-        LOG_INFO("ALSA audio bridge running @ %d Hz on %s", sr, pcm_dev.c_str());
+        if (!audio_running) {
+                LOG_INFO("ALSA audio bridge running @ %d Hz on %s", sr, pcm_dev.c_str());
+                audio_running = true;
+            }
 
         std::vector<uint8_t> raw(nbytes);
         std::vector<float> rx_float(block_frames * 2);
@@ -609,9 +611,9 @@ void AudioBridge::worker_main() {
 
         kill_child(rx_pid, rx_fd);
         kill_child(tx_pid, tx_fd);
-        if (!quit_) {
-            std::string msg = "ALSA audio stream restarted";
-            if (last_err != msg) { LOG_WARN("%s", msg.c_str()); last_err = msg; }
+        if (!quit_ && audio_running) {
+            LOG_WARN("ALSA audio stream lost; retrying silently...");
+            audio_running = false;
         }
     }
 }

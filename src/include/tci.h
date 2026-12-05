@@ -4,11 +4,11 @@
 #include <string>
 #include <vector>
 
-#include "audio.hpp"
-#include "config.hpp"
-#include "rig.hpp"
-#include "server.hpp"
-#include "state.hpp"
+#include "audio.h"
+#include "config.h"
+#include "rig.h"
+#include "server.h"
+#include "state.h"
 
 // TCI 2.1 protocol handling.
 class TciBridge {

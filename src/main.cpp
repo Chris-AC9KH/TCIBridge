@@ -6,17 +6,17 @@
 #include <memory>
 #include <string>
 
-#include "audio.hpp"
-#include "config.hpp"
-#include "log.hpp"
-#include "platform.hpp"
-#include "process.hpp"
-#include "rig.hpp"
-#include "server.hpp"
-#include "state.hpp"
-#include "tci.hpp"
-#include "util.hpp"
-#include "webui.hpp"
+#include "include/audio.h"
+#include "include/config.h"
+#include "include/log.h"
+#include "include/platform.h"
+#include "include/process.h"
+#include "include/rig.h"
+#include "include/server.h"
+#include "include/state.h"
+#include "include/tci.h"
+#include "include/util.h"
+#include "include/webui.h"
 
 #ifndef TCI_BRIDGE_VERSION
 #define TCI_BRIDGE_VERSION "dev"
@@ -26,12 +26,17 @@ namespace {
 
 Server* g_server = nullptr;
 void on_signal(int) { if (g_server) g_server->stop(); }
+void on_sigusr1(int) {
+    LogLevel next = (tci_get_log_level() == LogLevel::Debug) ? LogLevel::Info : LogLevel::Debug;
+    tci_set_log_level(next);
+}
 
 struct Options {
     std::string host = "0.0.0.0";
     int port = 50001;
     int web_port = 58080;
     std::string config_dir;
+    bool debug = false;
 };
 
 void print_usage() {
@@ -73,6 +78,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--port") { if (!need() || !port_val(o.port)) return false; }
         else if (a == "--web-port") { if (!need() || !port_val(o.web_port)) return false; }
         else if (a == "--config-dir") { if (!need()) return false; o.config_dir = val; }
+        else if (a == "--debug") { o.debug = true; }
         else { std::fprintf(stderr, "Unknown option: %s\n", a.c_str()); print_usage(); return false; }
     }
     return true;
@@ -102,7 +108,9 @@ bool start_mdns(Process& proc, const std::string& rig_name, int tci_port, int we
 int main(int argc, char** argv) {
     Options opt;
     if (!parse_args(argc, argv, opt)) return 2;
-
+    
+    if (opt.debug) tci_set_log_level(LogLevel::Debug);
+    ::signal(SIGUSR1, on_sigusr1);
     ::signal(SIGPIPE, SIG_IGN);   // a vanished client must not kill the daemon
 
     if (opt.config_dir.empty()) opt.config_dir = platform::default_config_dir();

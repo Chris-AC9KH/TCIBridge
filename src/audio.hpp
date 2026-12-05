@@ -7,9 +7,9 @@
 #include <thread>
 #include <vector>
 
-#include "config.hpp"
-#include "server.hpp"
-#include "state.hpp"
+#include "include/config.h"
+#include "include/server.h"
+#include "include/state.h"
 
 class AudioBridge {
 public:

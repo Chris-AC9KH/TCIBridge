@@ -1,4 +1,4 @@
-#include "server.hpp"
+#include "include/server.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -13,8 +13,8 @@
 #include <chrono>
 #include <cstring>
 
-#include "log.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/util.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0   // macOS: SIGPIPE is ignored globally in main()
@@ -359,7 +359,15 @@ void Server::handle_handshake(Conn& c) {
                      accept + "\r\n\r\n");
     if (c.dead) return;
     c.ws_open = true;
-    LOG_INFO("TCI client connected: %s (%zu connected)", c.peer.c_str(), ws_client_count());
+    auto ua = req.headers.find("user-agent");
+    if (ua != req.headers.end() && !ua->second.empty()) {
+        LOG_INFO("TCI client connected: %s [%s] (%zu connected)",
+                 c.peer.c_str(), ua->second.c_str(), ws_client_count());
+    } else {
+        LOG_INFO("TCI client connected: %s (%zu connected)",
+                 c.peer.c_str(), ws_client_count());
+    }
+
     if (on_ws_open) on_ws_open(c.id);
     if (!c.dead && !c.in.empty()) handle_ws_input(c);
 }

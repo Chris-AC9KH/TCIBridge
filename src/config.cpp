@@ -1,12 +1,12 @@
-#include "config.hpp"
+#include "include/config.h"
 
 #include <cstdint>
 #include <fstream>
 #include <map>
 #include <sstream>
 
-#include "log.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/util.h"
 
 namespace {
 

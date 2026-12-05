@@ -1,4 +1,4 @@
-#include "rig.hpp"
+#include "include/rig.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -15,10 +15,10 @@
 #include <cstring>
 #include <regex>
 
-#include "log.hpp"
-#include "platform.hpp"
-#include "process.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/platform.h"
+#include "include/process.h"
+#include "include/util.h"
 
 namespace {
 struct ModePair { const char* tci; const char* hamlib; };
@@ -146,10 +146,15 @@ void RigController::shutdown() {
 void RigController::set_config(const BridgeConfig& cfg) {
     std::lock_guard<std::mutex> lock(mu_);
     cfg_ = cfg;
+    retry_logged_ = false;  // allow logging again if user changed settings
 }
 
 void RigController::restart() {
-    { std::lock_guard<std::mutex> lock(mu_); restart_req_ = true; }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        restart_req_ = true;
+        retry_logged_ = false;
+    }
     cv_.notify_all();
 }
 
@@ -293,14 +298,20 @@ void RigController::connect_rigctld() {
     BridgeConfig cfg;
     { std::lock_guard<std::mutex> lock(mu_); cfg = cfg_; }
 
+    auto log_connect_error_once = [&](const std::string& msg) {
+        set_status(msg);
+        if (!retry_logged_) {
+            LOG_ERROR("%s", msg.c_str());
+            retry_logged_ = true;
+        }
+    };
+
     const std::string rigctld = platform::find_binary("rigctld");
     if (rigctld.empty()) {
-        set_status("Error: rigctld not found (install hamlib)");
-        LOG_ERROR("%s", status_text().c_str());
+        log_connect_error_once("Error: rigctld not found (install hamlib)");
         return;
     }
 
-    // -T 127.0.0.1: rigctld listens on ALL network interfaces by default. Only we need to talk to it.
     std::vector<std::string> cmd = {rigctld, "-m", std::to_string(cfg.rig_model), "-t", std::to_string(cfg.rigctld_port),
                                     "-T", "127.0.0.1"};
     if (cfg.rig_model != 1 && !cfg.serial_port.empty()) {
@@ -309,13 +320,8 @@ void RigController::connect_rigctld() {
     }
     if (!cfg.ptt_type.empty() && cfg.ptt_type != "RIG") { cmd.push_back("-P"); cmd.push_back(cfg.ptt_type); }
 
-    std::string line;
-    for (const std::string& a : cmd) line += (line.empty() ? "" : " ") + a;
-    LOG_INFO("Launching Hamlib: %s", line.c_str());
-
     if (!proc_.start(cmd, /*capture_stderr=*/true)) {
-        set_status("Connection failed: could not start rigctld");
-        LOG_ERROR("%s", status_text().c_str());
+        log_connect_error_once("Connection failed: could not start rigctld");
         return;
     }
 
@@ -327,23 +333,29 @@ void RigController::connect_rigctld() {
         }
         if (!proc_.running()) {
             const std::string err = one_line(proc_.read_stderr());
-            set_status("rigctld exited: " + (err.empty() ? std::string("check serial port") : err));
-            LOG_ERROR("%s", status_text().c_str());
+            log_connect_error_once("rigctld exited: " + (err.empty() ? std::string("check serial port") : err));
             return;
         }
         sock_ = tcp_connect_local(cfg.rigctld_port);
         if (sock_ >= 0) break;
     }
     if (sock_ < 0) {
-        set_status("Timed out waiting for rigctld");
-        LOG_ERROR("%s", status_text().c_str());
+        log_connect_error_once("Timed out waiting for rigctld");
         disconnect();
         return;
     }
+
     rbuf_.clear();
     connected_ = true;
+    was_connected_ = true;
+    retry_logged_ = false;
+
+    std::string conn_info = cfg.rig_name;
+    if (cfg.rig_model != 1 && !cfg.serial_port.empty()) {
+        conn_info += " on " + cfg.serial_port + " @ " + std::to_string(cfg.baud_rate);
+    }
     set_status("Connected (" + cfg.rig_name + ")");
-    LOG_INFO("%s", status_text().c_str());
+    LOG_INFO("Rig connected: %s", conn_info.c_str());
 }
 
 void RigController::disconnect() {
@@ -416,8 +428,12 @@ std::vector<std::string> RigController::send_cmd(const std::string& raw) {
         }
     }
     if (problem) {
-        LOG_WARN("Hamlib command '%s' failed: %s", cmd.c_str(), problem);
+        if (connected_) {
+            LOG_WARN("Rig disconnected: %s (command '%s')", problem,
+                     cmd.c_str());
+        }
         connected_ = false;
+        retry_logged_ = true; // remain silent while retrying until rig returns
         set_status("Disconnected from rig");
         lines.clear();
     }

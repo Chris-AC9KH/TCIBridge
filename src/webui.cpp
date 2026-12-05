@@ -1,10 +1,10 @@
-#include "webui.hpp"
+#include "include/webui.h"
 
 #include <algorithm>
 
-#include "log.hpp"
-#include "platform.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/platform.h"
+#include "include/util.h"
 
 namespace {
 

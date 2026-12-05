@@ -1,9 +1,9 @@
 #pragma once
 #include <vector>
 
-#include "rig.hpp"
-#include "server.hpp"
-#include "tci.hpp"
+#include "rig.h"
+#include "server.h"
+#include "tci.h"
 
 // The configuration web page on the web port: GET /, POST /save, GET /api/status.
 class WebUi {

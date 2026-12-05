@@ -1,10 +1,10 @@
-#include "tci.hpp"
+#include "include/tci.h"
 
 #include <algorithm>
 #include <cstring>
 
-#include "log.hpp"
-#include "util.hpp"
+#include "include/log.h"
+#include "include/util.h"
 
 namespace {
 
@@ -105,7 +105,7 @@ void TciBridge::on_text(ClientId id, const std::string &msg) {
 
 void TciBridge::handle_text_command(ClientId id, const std::string &raw) {
     const std::string trimmed = util::trim(raw);
-    LOG_INFO("TCI RX <- %s", trimmed.c_str());
+    LOG_DEBUG("TCI RX <- %s", trimmed.c_str());
 
     for (const std::string &piece : util::split(trimmed, ';')) {
         const std::string item = util::trim(piece);
@@ -303,7 +303,7 @@ void TciBridge::on_binary(ClientId id, const uint8_t *data, size_t len) {
         }
     }
     if (tx_frames_seen_++ == 0)
-        LOG_INFO(
+        LOG_DEBUG(
             "First TX audio frame from client: %zu stereo frames, format %u",
             stereo.size() / 2, format);
     if (!stereo.empty())

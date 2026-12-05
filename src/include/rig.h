@@ -9,10 +9,10 @@
 #include <thread>
 #include <vector>
 
-#include "config.hpp"
-#include "process.hpp"
-#include "server.hpp"
-#include "state.hpp"
+#include "config.h"
+#include "process.h"
+#include "server.h"
+#include "state.h"
 
 struct RigEntry {
     int id;
@@ -70,6 +70,8 @@ private:
     // --- either thread ---
     void set_status(const std::string& s);
     void enqueue(const std::string& cmd);
+    bool was_connected_ = false;
+    bool retry_logged_ = false;
 
     // --- server thread (via Server::post) ---
     void apply_poll(uint64_t gen, std::optional<long long> freq, const std::string& tci_mode);

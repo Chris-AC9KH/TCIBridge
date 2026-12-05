@@ -1,4 +1,4 @@
-#include "platform.hpp"
+#include "include/platform.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -12,7 +12,7 @@
 #include <cerrno>
 #include <cstdlib>
 
-#include "util.hpp"
+#include "include/util.h"
 
 std::vector<std::string> enumerate_platform_audio_devices();
 
