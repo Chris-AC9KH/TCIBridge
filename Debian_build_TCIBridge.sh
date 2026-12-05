@@ -28,7 +28,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="1.0.3"
+VERSION="$(sed -nE 's/^project\(tci-bridge[[:space:]]+VERSION[[:space:]]+([^[:space:]]+).*/\1/p' "${SCRIPT_DIR}/CMakeLists.txt")"
+[[ -n "${VERSION}" ]] || { echo "Error: Could not parse version from CMakeLists.txt" >&2; exit 1; }
 ARCH="$(dpkg --print-architecture)"
 PKG_NAME="tcibridge"
 CMAKE_BUILD_DIR="${SCRIPT_DIR}/build-deb"
@@ -38,9 +39,6 @@ if [[ ! -f "${SCRIPT_DIR}/CMakeLists.txt" ]]; then
     echo "Error: ${SCRIPT_DIR}/CMakeLists.txt not found." >&2
     exit 1
 fi
-
-VERSION="$(sed -nE 's/^project\(tci-bridge[[:space:]]+VERSION[[:space:]]+([^[:space:]]+).*/\1/p' "${SCRIPT_DIR}/CMakeLists.txt")"
-[[ -n "${VERSION}" ]] || { echo "Error: Could not parse version from CMakeLists.txt" >&2; exit 1; }
 
 echo "==> Building C++ tci-bridge (${ARCH}, Release)..."
 cmake -S "${SCRIPT_DIR}" -B "${CMAKE_BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
