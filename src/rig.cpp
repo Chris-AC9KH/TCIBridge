@@ -346,7 +346,16 @@ void RigController::connect_rigctld() {
     }
 
     rbuf_.clear();
-    connected_ = true;
+
+    // Verify the radio itself is powered on and responding over CAT/CI-V
+    // (USB-powered UART bridges stay alive even when the transceiver is off).
+    connected_ = true;  // temporarily true so send_cmd() can talk to sock_
+    auto probe = send_cmd("f");
+    if (!connected_ || probe.empty()) {
+        // send_cmd() already set connected_ = false and retry_logged_ = true
+        disconnect();
+        return;
+    }
     was_connected_ = true;
     retry_logged_ = false;
 
@@ -360,6 +369,7 @@ void RigController::connect_rigctld() {
 
 void RigController::disconnect() {
     connected_ = false;
+    was_connected_ = false;
     if (sock_ >= 0) { ::close(sock_); sock_ = -1; }
     rbuf_.clear();
     proc_.terminate();
@@ -428,11 +438,11 @@ std::vector<std::string> RigController::send_cmd(const std::string& raw) {
         }
     }
     if (problem) {
-        if (connected_) {
-            LOG_WARN("Rig disconnected: %s (command '%s')", problem,
-                     cmd.c_str());
+        if (connected_ && was_connected_) {
+            LOG_WARN("Rig disconnected: %s (command '%s')", problem, cmd.c_str());
         }
         connected_ = false;
+        was_connected_ = false;
         retry_logged_ = true; // remain silent while retrying until rig returns
         set_status("Disconnected from rig");
         lines.clear();
